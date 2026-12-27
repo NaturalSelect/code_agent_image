@@ -25,6 +25,7 @@ jobs:
             package: '@openai/codex'
           - target: claude-code
             package: '@anthropic-ai/claude-code'
+          - target: antigravity-cli
     steps:
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
@@ -33,7 +34,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compare npm version with the published image
+      - name: Compare latest release with the published image
         id: check
         env:
           TARGET: ${{ matrix.target }}
@@ -42,8 +43,20 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}/$TARGET"
-          version=$(npm view "$PACKAGE@latest" version)
-          echo "Latest npm release: $PACKAGE@$version"
+          if [[ "$TARGET" == antigravity-cli ]]; then
+            manifest=$(curl -fsS --retry 3 https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json)
+            version=$(jq -er '.version' <<< "$manifest")
+            url=$(jq -er '.url' <<< "$manifest")
+            sha512=$(jq -er '.sha512' <<< "$manifest")
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$url" =~ ^https://storage\.googleapis\.com/antigravity-public/antigravity-cli/"$version"-[0-9]+/linux-x64/cli_linux_x64\.tar\.gz$ ]]
+            [[ "$sha512" =~ ^[0-9a-f]{128}$ ]]
+            build_args=("AGY_URL=$url" "AGY_SHA512=$sha512")
+          else
+            version=$(npm view "$PACKAGE@latest" version)
+            build_args=("NPM_PACKAGE=$PACKAGE@$version")
+          fi
+          echo "Latest release: $TARGET $version"
 
           if config=$(docker buildx imagetools inspect "$image:latest" --format '{{json .Image}}' 2>&1); then
             published=$(jq -r '.. | objects | .Labels["org.opencontainers.image.version"] // empty' <<< "$config")
@@ -59,6 +72,9 @@ jobs:
           {
             echo "image=$image"
             echo "version=$version"
+            echo 'build_args<<EOF'
+            printf '%s\n' "${build_args[@]}"
+            echo 'EOF'
             echo "changed=true"
           } >> "$GITHUB_OUTPUT"
 
@@ -68,8 +84,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           push: true
-          build-args: |
-            NPM_PACKAGE=${{ matrix.package }}@${{ steps.check.outputs.version }}
+          build-args: ${{ steps.check.outputs.build_args }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.check.outputs.version }}
